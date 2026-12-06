@@ -19,6 +19,7 @@ from smarteda.insights.relevance import (
 
 SUPPORTED = "Pergunte sobre drift, valores ausentes, vazamento de alvo ou diagnóstico temporal."
 TOPICS = {
+    "imputation": ("imput", "preencher", "preenchimento"),
     "drift": ("drift", "mudanca de distribuicao", "mudou entre"),
     "missing": ("ausenc", "ausent", "faltant", "missing", "nulo"),
     "leakage": ("leakage", "vazamento"),
@@ -414,12 +415,56 @@ def _temporal(question: str, results: dict[str, Any]) -> dict[str, Any]:
     return _reply("temporal", "answered", "\n".join(lines), evidence)
 
 
+def _imputation(question: str, results: dict[str, Any]) -> dict[str, Any]:
+    plan = _section(results, "missingness_plan")
+    rows = plan.get("columns", [])
+    scope = parse_scope(question, [row["column"] for row in rows])
+    if scope.windows:
+        return _reply(
+            "imputation", "insufficient_evidence",
+            "Não há plano de imputação para essa janela. Analise o recorte separadamente.",
+        )
+    selected = [
+        (idx, row) for idx, row in enumerate(rows)
+        if not scope.columns or identifier(row["column"]) in scope.columns
+    ][:3]
+    if not selected:
+        return _reply(
+            "imputation", "insufficient_evidence",
+            "Não encontrei candidatos para esse escopo. Consulte missingness_plan() e a coluna pedida.",
+        )
+    labels = {
+        "median": "mediana",
+        "explicit_missing_category": "categoria de ausência",
+        "bounded_forward_fill": "preenchimento limitado com histórico anterior",
+        "hist_gradient_boosting_regressor": "regressor HistGradientBoosting",
+        "hist_gradient_boosting_classifier": "classificador HistGradientBoosting",
+    }
+    lines, evidence = [], []
+    for idx, row in selected:
+        candidates = row["candidates"]
+        names = [labels.get(item["method"], item["method"]) for item in candidates]
+        detail = "Compare " + " com ".join(names) if len(names) > 1 else (
+            "Use como referência: " + names[0] if names else "Revise a origem ou a política de rótulos"
+        )
+        lines.append(f"{row['column']}: {row['missing_rate']:.1%} de ausentes. {detail}.")
+        evidence.append({
+            "source": pointer("missingness_plan", "columns", idx, "missing_rate"),
+            "column": row["column"], "metric": "missing_rate", "value": row["missing_rate"],
+        })
+    lines.append("São candidatos, não resultados medidos. Ajuste e compare dentro da validação.")
+    status = "answered" if any(row["candidates"] for _, row in selected) else "insufficient_evidence"
+    return _reply("imputation", status, "\n".join(lines), evidence)
+
+
 def explain(question: str, results: dict[str, Any]) -> dict[str, Any]:
     topic = topic_for(question)
     if topic == "drift":
         return _drift(question, results)
     if topic == "missing":
         return _missing(question, results)
+    if topic == "imputation":
+        return _imputation(question, results)
     if parse_scope(question).windows and topic in ("temporal", "leakage", None):
         return _reply(
             topic or "unknown",

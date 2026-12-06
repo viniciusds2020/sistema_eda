@@ -39,6 +39,7 @@ jobs:
           smarteda/analysis/statistical_tests.py
           smarteda/analysis/conditioned.py
           smarteda/analysis/monitoring.py
+          smarteda/analysis/missingness.py
           smarteda/report/html.py
           smarteda/insights/action_plan.py
           smarteda/insights/evidence.py

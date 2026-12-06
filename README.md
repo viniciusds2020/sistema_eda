@@ -197,6 +197,32 @@ O diagnóstico inclui:
 
 Imputadores, encoders, scalers e resampling devem ser ajustados dentro de cada fold de treino. As recomendações não alteram o DataFrame original.
 
+### Comparar estratégias para dados ausentes
+
+```python
+plano = eda.missingness_plan(min_observed=50)
+for coluna in plano["columns"]:
+    print(coluna["column"], coluna["missing_rate"], coluna["candidates"])
+
+print(eda.ask('Como imputar a coluna "renda"?'))
+```
+
+O plano sugere uma referência simples (mediana para números, categoria de
+ausência para categorias) e, quando observações e preditores dão suporte,
+um regressor ou classificador para prever a coluna faltante. O alvo e
+identificadores reconhecidos não entram como preditores. Colunas sem valores
+utilizáveis e alvos sem rótulo vão para revisão, não para imputação automática.
+Se a ausência estiver associada ao alvo, vale testar um indicador de ausência,
+desde que esteja disponível no momento da previsão.
+
+Com `time_column` datetime, também dá para avaliar um preenchimento limitado
+com observações anteriores, por entidade. Compare os candidatos com os
+mesmos folds, sem ajustar no conjunto de validação. Mascarar valores observados
+permite medir MAE ou macro-F1, mas não revela o erro nos ausentes reais.
+Quando houver rótulos suficientes, compare também a métrica da tarefa, incluindo
+um modelo final que aceite NaN nas entradas numéricas. O plano
+não treina modelos nem altera o DataFrame.
+
 ## Séries temporais
 
 Quando uma coluna temporal é identificada, o SmartEDA gera:
