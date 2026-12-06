@@ -64,15 +64,17 @@ class SmartEDA:
             df,
             max_rows=self.config.sample_size,
             random_state=self.config.random_state,
+            sample_strategy=self.config.sample_strategy,
         )
         self.target = target
         self.dataset_name = dataset_name
 
-        # Aplicar amostragem se configurado
-        if self.config.sample_size and len(self.df) > self.config.sample_size:
-            self.df = self.df.sample(
-                n=self.config.sample_size, random_state=self.config.random_state
-            )
+        # A bounded random sample may omit intermediate timestamps.
+        self._random_limit_reached = (
+            self.config.sample_strategy == "random"
+            and self.config.sample_size is not None
+            and len(self.df) == self.config.sample_size
+        )
 
         # Inicializar analisadores
         self.type_inference = TypeInference(
@@ -202,10 +204,12 @@ class SmartEDA:
         )
         self.results["time_series_diagnostics"] = time_series_diagnostics(
             self.df,
-            time_columns=self.temporal_cols,
+            time_columns=[] if self._random_limit_reached else self.temporal_cols,
             target=self.target,
             classification_threshold=self.config.classification_threshold,
         )
+        if self._random_limit_reached and self.temporal_cols:
+            self.results["time_series_diagnostics"]["summary"]["status"] = "skipped_random_sample"
 
         self._analyzed = True
         print("✅ Análise concluída!")
@@ -242,6 +246,8 @@ class SmartEDA:
             "total_missing_pct": total_missing_pct,
             "duplicate_rows": duplicate_rows,
             "memory_mb": memory_mb,
+            "row_limit": self.config.sample_size,
+            "sample_strategy": self.config.sample_strategy if self.config.sample_size else None,
         }
 
     def _compute_correlations(self) -> Dict[str, Any]:
@@ -289,6 +295,7 @@ class SmartEDA:
             bins=bins,
             max_rows=self.config.sample_size,
             random_state=self.config.random_state,
+            sample_strategy=self.config.sample_strategy,
         )
         self.results["train_test_profile"] = comparison
         return profile_frame(comparison)
@@ -309,6 +316,7 @@ class SmartEDA:
             correction=correction or self.config.pvalue_correction,
             max_rows=self.config.sample_size,
             random_state=self.config.random_state,
+            sample_strategy=self.config.sample_strategy,
         )
         self.results["statistical_drift_tests"] = result
         return tests_frame(result)
@@ -333,6 +341,7 @@ class SmartEDA:
             min_samples=min_samples or self.config.min_segment_size,
             max_rows=self.config.sample_size,
             random_state=self.config.random_state,
+            sample_strategy=self.config.sample_strategy,
         )
         self.results["target_conditioned_drift"] = result
         return conditioned_frame(result)
@@ -346,6 +355,7 @@ class SmartEDA:
             bins=self.config.drift_bins,
             max_rows=self.config.sample_size,
             random_state=self.config.random_state,
+            sample_strategy=self.config.sample_strategy,
         )
         self.results["longitudinal_monitoring"] = result
         return longitudinal_frame(result)

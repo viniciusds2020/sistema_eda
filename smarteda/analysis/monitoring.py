@@ -18,6 +18,7 @@ def monitor_windows(
     bins: int = 10,
     max_rows: int | None = None,
     random_state: int = 42,
+    sample_strategy: str = "random",
 ) -> dict[str, Any]:
     """Compare multiple named windows against a fixed reference dataset."""
     summaries: list[dict[str, Any]] = []
@@ -32,6 +33,7 @@ def monitor_windows(
             bins=bins,
             max_rows=max_rows,
             random_state=random_state,
+            sample_strategy=sample_strategy,
         )
         profiles[str(window_name)] = profile
         summary = profile["summary"]

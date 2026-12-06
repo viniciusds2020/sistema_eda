@@ -78,6 +78,7 @@ def distribution_tests(
     correction: str = "fdr_bh",
     max_rows: int | None = None,
     random_state: int = 42,
+    sample_strategy: str = "random",
 ) -> dict[str, Any]:
     """Test train/test distribution changes feature-by-feature.
 
@@ -89,11 +90,13 @@ def distribution_tests(
         train,
         max_rows=max_rows,
         random_state=random_state,
+        sample_strategy=sample_strategy,
     )
     test_df = to_pandas(
         test,
         max_rows=max_rows,
         random_state=random_state,
+        sample_strategy=sample_strategy,
     )
     common = sorted(set(train_df.columns) & set(test_df.columns))
     rows: list[dict[str, Any]] = []
@@ -144,6 +147,7 @@ def distribution_tests(
             "alpha": alpha,
             "correction": correction,
             "max_rows_per_dataset": max_rows,
+            "sample_strategy": sample_strategy if max_rows is not None else None,
         },
         "features": rows,
         "disclaimer": (

@@ -45,3 +45,4 @@ class Config:
     # Geral / materialização limitada
     sample_size: Optional[int] = None  # Limite aplicado antes de coletar Polars/DuckDB
     random_state: int = 42
+    sample_strategy: str = "random"  # Use "head" for an intentionally ordered slice.

@@ -61,7 +61,7 @@ flowchart TD
     F --> H["Insight Agent"]
 ```
 
-Para Polars LazyFrame e DuckDB Relation, o limite de linhas é aplicado antes da coleta. A análise estatística utiliza pandas internamente após a materialização controlada.
+Polars LazyFrame e DuckDB Relation selecionam as linhas antes da conversão para pandas. A análise estatística ainda roda em pandas; a seleção aleatória pode ler toda a fonte.
 
 ## Instalação
 
@@ -164,6 +164,11 @@ eda.generate_html_report("reports/monitoring.html")
 | Categórica | qui-quadrado de homogeneidade | Cramér's V e Jensen–Shannon |
 | Missingness × target categórico | qui-quadrado | p-valor ajustado por FDR |
 | Missingness × target contínuo | Mann–Whitney | p-valor ajustado por FDR |
+
+Se a referência numérica for constante, `constant_change_rate` mede a fração
+de valores finitos da comparação que difere desse valor, em vez de devolver
+PSI zero. Com dados sem valores finitos ou sem faixas suficientes, o score fica
+indisponível (`not_comparable`), não “drift baixo”.
 
 O drift condicionado separa targets discretos por classe e targets contínuos por quantis calculados na referência. Isso ajuda a localizar mudanças concentradas em segmentos de risco, valor ou comportamento.
 
@@ -288,14 +293,24 @@ eda = SmartEDA(
 )
 ```
 
-| Fonte | Estratégia |
+| Fonte | Estratégia padrão com limite |
 |---|---|
-| pandas | amostragem aleatória reprodutível |
+| pandas | amostra aleatória sem reposição |
 | Polars DataFrame | `sample()` antes da conversão |
-| Polars LazyFrame | `limit()` antes de `collect()` |
-| DuckDB Relation | `limit()` antes de `.df()` |
+| Polars LazyFrame | seleção pela posição de linha com hash e seed, antes de `collect()` |
+| DuckDB Relation | amostragem por reservatório com seed, antes de `.df()` |
 
-O `sample_size` limita a materialização, mas não transforma o SmartEDA em um motor distribuído. O tamanho da amostra deve ser definido considerando memória, estabilidade das métricas e representatividade.
+`Config(sample_size=..., sample_strategy="random", random_state=42)` evita usar
+apenas as primeiras linhas de uma tabela ordenada. Para um recorte intencional,
+use `sample_strategy="head"` sobre uma fonte já ordenada. Sem `sample_size`, a
+entrada inteira vai para pandas. Reprodutibilidade exige a mesma ordem de
+entrada e o mesmo backend; não espere as mesmas linhas entre motores. Uma
+amostra aleatória também pode perder segmentos raros.
+
+O limite controla as linhas que chegam ao pandas, não a leitura ou a memória
+total do motor de origem. Para séries temporais, passe uma janela contígua já
+filtrada: quando a amostra aleatória atinge o limite, o SmartEDA não calcula
+gaps, sazonalidade ou ADF sobre essa fatia.
 
 ## Resultados estruturados
 
@@ -347,11 +362,11 @@ ruff check smarteda tests
 pytest --cov=smarteda --cov-report=term-missing
 ```
 
-## Limitações conhecidas
+## Escopo e limites operacionais
 
-- a análise principal é executada em pandas após materialização controlada;
-- as sugestões de pré-processamento não constituem um pipeline treinado;
-- o agente produz interpretação, não causalidade;
+- a análise roda em pandas, sem execução distribuída; o limite de amostra não limita a leitura da fonte;
+- a biblioteca recomenda tratamentos, mas não modifica dados nem ajusta um pipeline; ajuste as etapas dentro dos folds de treino;
+- o agente interpreta as evidências fornecidas; causalidade exige outro desenho de estudo;
 - o ADF requer o extra `timeseries`;
 - alertas de ID e leakage são heurísticos e exigem validação de domínio.
 
