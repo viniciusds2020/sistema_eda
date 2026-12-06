@@ -3,27 +3,29 @@
 from typing import Any, Dict, Optional
 
 import pandas as pd
+
 from smarteda.analysis.categorical import CategoricalAnalyzer
 from smarteda.analysis.conditioned import conditioned_frame, target_conditioned_drift
 from smarteda.analysis.correlation import CorrelationAnalyzer
 from smarteda.analysis.drift import profile_frame
 from smarteda.analysis.drift import profile_train_test as build_train_test_profile
 from smarteda.analysis.importance import ImportanceAnalyzer
+from smarteda.analysis.missingness import plan_missingness
 from smarteda.analysis.monitoring import longitudinal_frame, monitor_windows
-from smarteda.analysis.preprocessing import preprocessing_diagnostics
-from smarteda.analysis.time_series import time_series_diagnostics
 from smarteda.analysis.numeric import NumericAnalyzer
+from smarteda.analysis.preprocessing import preprocessing_diagnostics
 from smarteda.analysis.quality import detect_quality_issues
 from smarteda.analysis.statistical_tests import distribution_tests, tests_frame
 from smarteda.analysis.target import TargetAnalyzer
 from smarteda.analysis.temporal import TemporalAnalyzer
+from smarteda.analysis.time_series import time_series_diagnostics
 from smarteda.core.adapters import to_pandas
-from smarteda.core.type_inference import DataType, TypeInference
-from smarteda.report.generator import ReportGenerator
-
 from smarteda.core.config import Config
+from smarteda.core.type_inference import DataType, TypeInference
 from smarteda.insights import InsightAgent, InsightContextBuilder
 from smarteda.insights.action_plan import build_action_plan
+from smarteda.insights.evidence import topic_for
+from smarteda.report.generator import ReportGenerator
 from smarteda.report.html import InteractiveHTMLReport
 
 
@@ -394,6 +396,8 @@ class SmartEDA:
         api_key: Optional[str] = None,
     ) -> str:
         """Ask a question using only compact statistical results."""
+        if provider == "rules" and topic_for(question) == "imputation":
+            return self.explain(question)["answer"]
         if not self._analyzed:
             self.analyze()
         return InsightAgent(
@@ -404,9 +408,39 @@ class SmartEDA:
 
     def explain(self, question: str) -> Dict[str, Any]:
         """Explain a supported question with local evidence and no external call."""
+        if topic_for(question) == "imputation":
+            if "missingness_plan" not in self.results:
+                self.missingness_plan()
+            return InsightAgent().explain(question, self.results)
         if not self._analyzed:
             self.analyze()
         return InsightAgent().explain(question, self.results)
+
+    def missingness_plan(
+        self, *, time_column: Optional[str] = None, min_observed: int = 50
+    ) -> Dict[str, Any]:
+        """Recommend missing-data experiments locally without fitting or replacing values."""
+        plan = plan_missingness(
+            self.df,
+            target=self.target,
+            time_column=time_column,
+            min_observed=min_observed,
+            alpha=self.config.statistical_alpha,
+            classification_threshold=self.config.classification_threshold,
+        )
+        plan["row_limit"] = self.config.sample_size
+        if time_column is not None and self._random_limit_reached:
+            for row in plan["columns"]:
+                row["candidates"] = [
+                    candidate for candidate in row["candidates"]
+                    if candidate["method"] != "bounded_forward_fill"
+                ]
+            plan["validation"].insert(
+                0, "A amostra aleatória não é uma janela contínua; forneça a janela original "
+                "antes de avaliar preenchimento temporal."
+            )
+        self.results["missingness_plan"] = plan
+        return plan
 
     def action_plan(self, *, limit: int = 3, min_rows: int = 30) -> Dict[str, Any]:
         """Prioritize local investigations using available aggregate evidence."""
