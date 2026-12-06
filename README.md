@@ -4,8 +4,9 @@
 
 ### Statistical data profiling, drift monitoring and AI-assisted insights
 
-Biblioteca Python para transformar análise exploratória em diagnósticos estatísticos reproduzíveis, recomendações de pré-processamento e relatórios interativos.
+Biblioteca Python para analisar a qualidade dos dados, detectar mudanças entre amostras e decidir o que investigar antes de treinar ou monitorar um modelo.
 
+[![Quality checks](https://github.com/viniciusds2020/sistema_eda/actions/workflows/quality.yml/badge.svg?branch=main)](https://github.com/viniciusds2020/sistema_eda/actions/workflows/quality.yml)
 [![Python](https://img.shields.io/badge/Python-3.9+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Version](https://img.shields.io/badge/version-1.6.0-2563EB)](#)
 [![pandas](https://img.shields.io/badge/pandas-supported-150458?logo=pandas)](https://pandas.pydata.org/)
@@ -17,19 +18,12 @@ Biblioteca Python para transformar análise exploratória em diagnósticos estat
 
 ## Visão geral
 
-O SmartEDA reúne em uma única API:
+1. **Diagnostique** dados tabulares, séries temporais e mudanças entre uma referência e outra amostra.
+2. **Priorize** investigações com uma métrica, uma limitação e uma próxima verificação. Por exemplo, distinguir drift observado de um sinal medido em poucas linhas.
+3. **Compare** estratégias de imputação, começando por uma referência simples e adicionando um modelo candidato quando houver dados para testá-lo. O SmartEDA não treina nem aplica essas estratégias.
+4. **Compartilhe** a análise em HTML ou Markdown. O Insight Agent funciona localmente por padrão; o Groq é opcional.
 
-- análise exploratória numérica, categórica, temporal e supervisionada;
-- diagnóstico de qualidade, possíveis IDs, constantes e target leakage;
-- comparação entre treino e teste com métricas e testes de drift;
-- correção para múltiplas comparações;
-- drift condicionado ao target e monitoramento longitudinal;
-- sugestões de pré-processamento baseadas em evidências;
-- diagnóstico específico para séries temporais;
-- relatórios Markdown e HTML interativos;
-- agente opcional com regras locais ou Groq/Llama.
-
-A biblioteca não transforma os dados automaticamente. Ela produz resultados estruturados e recomendações auditáveis para que decisões de tratamento sejam validadas no contexto do problema.
+[Início rápido](#início-rápido) · [Imputação](#comparar-estratégias-para-dados-ausentes) · [Insight Agent](#smarteda-insight-agent) · [Avaliação sem rede](#avaliação-reproduzível)
 
 ## Capacidades
 
@@ -41,10 +35,11 @@ A biblioteca não transforma os dados automaticamente. Ela produz resultados est
 | Drift | PSI, Jensen–Shannon, missing drift, categorias inéditas e mudança de schema |
 | Inferência | KS, qui-quadrado, Benjamini–Hochberg FDR e Bonferroni |
 | Target | drift por classe ou faixa, desbalanceamento e associação da ausência com o target |
-| Pré-processamento | imputação, scaling, transformações, encoding e ações priorizadas |
+| Pré-processamento | diagnóstico de ausências, estratégias candidatas de imputação, scaling e encoding |
 | Séries temporais | frequência, gaps, tendência, autocorrelação, sazonalidade, ADF e target shift |
 | Escala | pandas, Polars DataFrame/LazyFrame e DuckDB Relation |
-| Entrega | resultados Python, Markdown, HTML interativo e Insight Agent |
+| Investigação | plano priorizado de ações, respostas com evidências e abstenção quando faltam dados |
+| Entrega | resultados Python, Markdown e HTML interativo |
 
 ## Arquitetura
 
@@ -58,29 +53,38 @@ flowchart TD
     D --> F
     E --> F
     F --> G["Relatório HTML"]
-    F --> H["Insight Agent"]
+    F --> H["Insight Agent: evidência e escopo"]
+    F --> I["Plano local: investigação e imputação"]
 ```
 
 Polars LazyFrame e DuckDB Relation selecionam as linhas antes da conversão para pandas. A análise estatística ainda roda em pandas; a seleção aleatória pode ler toda a fonte.
 
 ## Instalação
 
-### Instalação completa
+Clone o projeto:
 
 ```bash
 git clone https://github.com/viniciusds2020/sistema_eda.git
 cd sistema_eda
+```
+
+Linux/macOS:
+
+```bash
 python -m venv .venv
 source .venv/bin/activate
-pip install -e ".[all]"
+python -m pip install -e .
 ```
 
-No Windows:
+Windows (PowerShell):
 
 ```powershell
-.venv\Scripts\activate
-pip install -e ".[all]"
+py -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -e .
 ```
+
+Para instalar também Polars, DuckDB e o diagnóstico ADF, use `python -m pip install -e ".[all]"` no lugar da última linha. O modo local não precisa de chave.
 
 ### Extras disponíveis
 
@@ -94,27 +98,35 @@ pip install -e ".[all]"
 
 ## Início rápido
 
+Este exemplo cria dados sintéticos, mede ausências e drift, e gera um relatório sem usar rede ou credenciais.
+
 ```python
+import numpy as np
+import pandas as pd
+
 from smarteda import Config, SmartEDA
 
-eda = SmartEDA(
-    train_df,
-    target="inadimplente",
-    dataset_name="Risco de crédito",
-    config=Config(
-        sample_size=200_000,
-        statistical_alpha=0.05,
-        pvalue_correction="fdr_bh",
-        min_segment_size=100,
-        include_plots=False,
-    ),
-)
+i = np.arange(120)
+referencia = pd.DataFrame({
+    "renda": 1000.0 + 25 * i,
+    "idade": 22 + i % 35,
+})
+referencia.loc[referencia.index[::7], "renda"] = np.nan
+comparacao = referencia.assign(renda=referencia["renda"] + 1500)
 
-results = eda.analyze()
-eda.generate_html_report("reports/eda.html")
+eda = SmartEDA(referencia, dataset_name="Dados sintéticos", config=Config(include_plots=False))
+eda.analyze()
+eda.profile_train_test(comparacao)
+
+print(eda.ask('Como imputar a coluna "renda"?'))
+print(eda.explain('Qual o PSI da coluna "renda"?')["evidence"])
+for acao in eda.action_plan()["actions"]:
+    print(acao["priority"], acao["title"])
+
+eda.generate_html_report("reports/eda.html", enable_agent=True)
 ```
 
-O `analyze()` executa o profiling principal e adiciona automaticamente diagnósticos de qualidade, pré-processamento e séries temporais quando houver colunas compatíveis.
+O relatório usa regras locais por padrão. `include_plots=False` neste exemplo desativa os gráficos estáticos do relatório Markdown; o HTML gera suas próprias visualizações.
 
 ### Demo HTML sem credenciais
 
@@ -207,6 +219,10 @@ for coluna in plano["columns"]:
 print(eda.ask('Como imputar a coluna "renda"?'))
 ```
 
+O retorno fica em `eda.results["missingness_plan"]`. Consulte `columns` para
+ver contagens e candidatos por coluna, `supervised_alternatives` para modelos
+finais que aceitam `NaN` e `validation` para o protocolo de comparação.
+
 O plano sugere uma referência simples (mediana para números, categoria de
 ausência para categorias) e, quando observações e preditores dão suporte,
 um regressor ou classificador para prever a coluna faltante. O alvo e
@@ -215,8 +231,9 @@ utilizáveis e alvos sem rótulo vão para revisão, não para imputação autom
 Se a ausência estiver associada ao alvo, vale testar um indicador de ausência,
 desde que esteja disponível no momento da previsão.
 
-Com `time_column` datetime, também dá para avaliar um preenchimento limitado
-com observações anteriores, por entidade. Compare os candidatos com os
+Com `time_column` datetime e uma janela contígua, também dá para avaliar um
+preenchimento limitado com observações anteriores, por entidade. Uma amostra
+aleatória truncada não serve para avaliar esse preenchimento. Compare os candidatos com os
 mesmos folds, sem ajustar no conjunto de validação. Mascarar valores observados
 permite medir MAE ou macro-F1, mas não revela o erro nos ausentes reais.
 Quando houver rótulos suficientes, compare também a métrica da tarefa, incluindo
@@ -273,8 +290,8 @@ eda.generate_html_report(
 
 ### Perguntas com evidência rastreável
 
-O modo local direciona perguntas sobre drift, valores ausentes, alertas de
-vazamento e diagnóstico temporal às métricas correspondentes. Ele não tenta
+O modo local direciona perguntas sobre drift, valores ausentes, imputação,
+alertas de vazamento e diagnóstico temporal às métricas correspondentes. Ele não tenta
 responder sobre causas ou previsões que a análise não mediu.
 
 ```python
@@ -411,6 +428,8 @@ gaps, sazonalidade ou ADF sobre essa fatia.
 
 ## Resultados estruturados
 
+As chaves são preenchidas à medida que você executa as análises correspondentes. `action_plan()` e `explain()` também devolvem resultados diretamente, sem precisar gravar um relatório.
+
 | Chave | Conteúdo |
 |---|---|
 | `overview` | dimensões, missing, duplicadas e memória |
@@ -419,6 +438,7 @@ gaps, sazonalidade ou ADF sobre essa fatia.
 | `categorical_stats` | frequências, entropia e categorias raras |
 | `target_analysis` | relações e ranking supervisionado |
 | `preprocessing_diagnostics` | sugestões e ações priorizadas |
+| `missingness_plan` | diagnóstico por coluna, imputação simples, modelos candidatos e validação |
 | `time_series_diagnostics` | estrutura temporal, sinais e target shift |
 | `train_test_profile` | drift entre referência e comparação |
 | `statistical_drift_tests` | testes, efeitos e p-valores corrigidos |
@@ -454,10 +474,12 @@ O HTML é autocontido e reúne cartões de qualidade, tabelas estatísticas, gr�
 ## Desenvolvimento
 
 ```bash
-pip install -e ".[dev,all]"
-ruff check smarteda tests
-pytest --cov=smarteda --cov-report=term-missing
+python -m pip install -e ".[dev,all]"
+python -m pytest --cov=smarteda --cov-report=term-missing
+python -m examples.evaluate_insights
 ```
+
+O [workflow de qualidade](.github/workflows/quality.yml) testa o pacote instalado, roda o Ruff nos arquivos listados no CI e gera o HTML em Python 3.9 e 3.11.
 
 ## Escopo e limites operacionais
 
