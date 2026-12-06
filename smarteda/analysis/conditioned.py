@@ -69,10 +69,11 @@ def target_conditioned_drift(
     min_samples: int = 30,
     max_rows: int | None = None,
     random_state: int = 42,
+    sample_strategy: str = "random",
 ) -> dict[str, Any]:
     """Measure feature drift inside target classes or target quantile bands."""
-    train_df = to_pandas(train, max_rows=max_rows, random_state=random_state)
-    test_df = to_pandas(test, max_rows=max_rows, random_state=random_state)
+    train_df = to_pandas(train, max_rows=max_rows, random_state=random_state, sample_strategy=sample_strategy)
+    test_df = to_pandas(test, max_rows=max_rows, random_state=random_state, sample_strategy=sample_strategy)
     if target not in train_df or target not in test_df:
         raise ValueError(f"Target '{target}' must exist in train and test.")
 

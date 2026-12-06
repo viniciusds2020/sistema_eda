@@ -12,15 +12,15 @@ from smarteda.core.adapters import to_pandas
 _EPS = 1e-6
 
 
-def _psi(train: pd.Series, test: pd.Series, bins: int = 10) -> float:
-    train = pd.to_numeric(train, errors="coerce").dropna()
-    test = pd.to_numeric(test, errors="coerce").dropna()
-    if train.empty or test.empty or train.nunique() < 2:
-        return 0.0
+def _finite_numeric(series: pd.Series) -> pd.Series:
+    numeric = pd.to_numeric(series, errors="coerce").dropna()
+    return numeric[np.isfinite(numeric)]
 
+
+def _psi(train: pd.Series, test: pd.Series, bins: int = 10) -> float | None:
     edges = np.unique(train.quantile(np.linspace(0, 1, bins + 1)).to_numpy())
     if len(edges) < 3:
-        return 0.0
+        return None
     edges[0], edges[-1] = -np.inf, np.inf
 
     train_dist = (
@@ -74,17 +74,22 @@ def profile_train_test(
     bins: int = 10,
     max_rows: int | None = None,
     random_state: int = 42,
+    sample_strategy: str = "random",
 ) -> dict[str, Any]:
     """Compare schema, missingness, and distributions between train and test."""
+    if bins < 2:
+        raise ValueError("bins must be at least 2.")
     train_df = to_pandas(
         train,
         max_rows=max_rows,
         random_state=random_state,
+        sample_strategy=sample_strategy,
     )
     test_df = to_pandas(
         test,
         max_rows=max_rows,
         random_state=random_state,
+        sample_strategy=sample_strategy,
     )
 
     train_columns = set(train_df.columns)
@@ -121,30 +126,45 @@ def profile_train_test(
             "test_unique": int(test_series.nunique(dropna=True)),
         }
 
+        reason = None
         if numeric:
-            score = _psi(train_series, test_series, bins=bins)
-            row.update(
-                {
-                    "metric": "psi",
-                    "drift_score": score,
-                    "drift_level": _drift_level(score, numeric=True),
-                    "unseen_category_rate": None,
-                    "train_mean": float(pd.to_numeric(train_series, errors="coerce").mean()),
-                    "test_mean": float(pd.to_numeric(test_series, errors="coerce").mean()),
-                }
-            )
+            left, right = _finite_numeric(train_series), _finite_numeric(test_series)
+            metric = "psi"
+            if left.empty or right.empty:
+                score, reason = None, "no_finite_values"
+            elif left.nunique() == 1:
+                # PSI requires reference bins. Measure the share departing from
+                # the reference value instead of reporting a misleading PSI of zero.
+                metric = "constant_change_rate"
+                score = float(right.ne(left.iloc[0]).mean())
+                reason = "constant_reference"
+            else:
+                score = _psi(left, right, bins=bins)
+                if score is None:
+                    reason = "insufficient_reference_bins"
+            unseen = None
+            train_mean = float(left.mean()) if not left.empty else None
+            test_mean = float(right.mean()) if not right.empty else None
         else:
-            score, unseen = _js_divergence(train_series, test_series)
-            row.update(
-                {
-                    "metric": "js_divergence",
-                    "drift_score": score,
-                    "drift_level": _drift_level(score, numeric=False),
-                    "unseen_category_rate": unseen,
-                    "train_mean": None,
-                    "test_mean": None,
-                }
-            )
+            metric = "js_divergence"
+            if train_series.empty or test_series.empty:
+                score, unseen, reason = None, None, "empty_dataset"
+            else:
+                score, unseen = _js_divergence(train_series, test_series)
+            train_mean, test_mean = None, None
+
+        row.update(
+            {
+                "metric": metric,
+                "drift_score": score,
+                "drift_level": _drift_level(score, numeric=numeric) if score is not None
+                else "not_comparable",
+                "drift_reason": reason,
+                "unseen_category_rate": unseen,
+                "train_mean": train_mean,
+                "test_mean": test_mean,
+            }
+        )
         rows.append(row)
 
     high = sum(row["drift_level"] == "high" for row in rows)
@@ -159,11 +179,14 @@ def profile_train_test(
             "new_in_test": sorted(test_columns - train_columns),
             "high_drift_features": high,
             "medium_drift_features": medium,
+            "not_comparable_features": sum(row["drift_score"] is None for row in rows),
             "max_rows_per_dataset": max_rows,
+            "sample_strategy": sample_strategy if max_rows is not None else None,
         },
         "features": rows,
         "thresholds": {
             "psi": {"medium": 0.10, "high": 0.25},
+            "constant_change_rate": {"medium": 0.10, "high": 0.25},
             "js_divergence": {"medium": 0.10, "high": 0.20},
         },
         "disclaimer": (

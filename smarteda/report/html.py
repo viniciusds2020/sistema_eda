@@ -82,8 +82,15 @@ class InteractiveHTMLReport:
             body.append(self._longitudinal_section(results["longitudinal_monitoring"]))
         if results.get("preprocessing_diagnostics"):
             body.append(self._preprocessing_section(results["preprocessing_diagnostics"]))
-        if results.get("time_series_diagnostics", {}).get("summary", {}).get("time_columns", 0):
-            body.append(self._time_series_section(results["time_series_diagnostics"]))
+        temporal = results.get("time_series_diagnostics", {})
+        time_summary = temporal.get("summary", {})
+        if time_summary.get("status") == "skipped_random_sample":
+            body.append(
+                "<section><h2>Diagnóstico temporal</h2><p>Não executado: "
+                "uma amostra aleatória pode omitir intervalos da série.</p></section>"
+            )
+        elif time_summary.get("time_columns", 0):
+            body.append(self._time_series_section(temporal))
         if results.get("ai_insights"):
             body.append(self._insight_section(results["ai_insights"]))
 
@@ -197,7 +204,8 @@ class InteractiveHTMLReport:
         longitudinal = results.get("longitudinal_monitoring", {})
         if longitudinal.get("feature_history"):
             history = pd.DataFrame(longitudinal["feature_history"])
-            top_columns = history.groupby("column")["drift_score"].max().nlargest(12).index
+            history["drift_score"] = pd.to_numeric(history["drift_score"], errors="coerce")
+            top_columns = history.groupby("column")["drift_score"].max().dropna().nlargest(12).index
             history = history[history["column"].isin(top_columns)]
             figures.append(
                 px.line(
@@ -256,8 +264,13 @@ class InteractiveHTMLReport:
             "<section><h2>Perfil treino × teste</h2>"
             f"<p>Drift alto: <strong>{summary.get('high_drift_features', 0)}</strong> · "
             f"Drift médio: <strong>{summary.get('medium_drift_features', 0)}</strong> · "
-            f"Colunas comuns: <strong>{summary.get('common_columns', 0)}</strong></p>"
-            "</section>"
+            f"Colunas comuns: <strong>{summary.get('common_columns', 0)}</strong> · "
+            f"Não comparáveis: <strong>{summary.get('not_comparable_features', 0)}</strong></p>"
+            + self._table(
+                [row for row in comparison.get("features", []) if row.get("drift_reason")][:30],
+                ["column", "metric", "drift_level", "drift_reason"],
+            )
+            + "</section>"
         )
 
     def _statistical_section(self, result: dict[str, Any]) -> str:
