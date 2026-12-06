@@ -129,6 +129,8 @@ def profile_train_test(
         reason = None
         if numeric:
             left, right = _finite_numeric(train_series), _finite_numeric(test_series)
+            row["train_finite_count"] = len(left)
+            row["test_finite_count"] = len(right)
             metric = "psi"
             if left.empty or right.empty:
                 score, reason = None, "no_finite_values"

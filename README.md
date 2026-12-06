@@ -265,6 +265,51 @@ pedir uma coluna específica. Uma comparação indisponível é marcada como
 `insufficient_evidence`, não como “sem mudança”. O modo Groq segue opcional;
 as hipóteses e recomendações continuam sendo sugestões, não conclusões validadas.
 
+### Plano de investigação e escopo da evidência
+
+O plano local não usa um modelo para escolher prioridade. Cada ação lista
+o que investigar, as métricas que justificam a prioridade, limitações e a
+próxima verificação. O plano não executa tratamentos nem confirma causas.
+
+```python
+eda.profile_train_test(test_df)
+plano = eda.action_plan(limit=3, min_rows=30)
+for item in plano["actions"]:
+    print(item["priority"], item["title"])
+    print(item["evidence"], item["limitation"], item["next_verification"])
+```
+
+Execute também `profile_target_conditioned()` para investigar segmentos do
+alvo e `monitor_windows()` para comparar janelas nomeadas. Uma indicação
+forte com amostra pequena vira uma ação de coleta ou validação, não um alerta
+alto. `min_rows=30` é uma triagem, não um cálculo de poder estatístico.
+
+Para consultas específicas, informe a coluna e, se aplicável, a janela
+que já foi analisada:
+
+```python
+eda.monitor_windows({"outubro": outubro_df, "novembro": novembro_df})
+pergunta = 'Qual o PSI da coluna "renda" na janela "outubro"?'
+print(eda.explain(pergunta))
+```
+
+No modo Groq, o catálogo é filtrado pelo tema ou pela métrica, pela coluna e
+pela janela pedida. A referência precisa pertencer a esse catálogo específico;
+uma métrica de outra janela não é substituta. Se não houver evidência compatível,
+o agente se abstém em vez de consultar o provedor com dados de outro escopo.
+
+### Avaliação reproduzível
+
+```bash
+python -m examples.evaluate_insights
+```
+
+A avaliação compara o caminho local com uma resposta **simulada** do Groq
+em seis casos sintéticos: drift real, amostra pequena, mudança apenas em
+segmentos, coluna errada, comparação ausente e janela específica. Ela testa
+seleção, citações e abstenção; não mede a qualidade de um LLM real nem usa rede.
+Os mesmos casos fazem parte do pytest.
+
 ### Groq com modelo Llama configurável
 
 ```bash

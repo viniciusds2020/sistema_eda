@@ -4,8 +4,18 @@ from __future__ import annotations
 
 import math
 import re
-import unicodedata
 from typing import Any
+
+from smarteda.insights.relevance import (
+    MIN_DRIFT_SAMPLE,
+    identifier,
+    normalize,
+    parse_scope,
+    pointer,
+    profile_is_small,
+    profile_rows,
+    small_sample,
+)
 
 SUPPORTED = "Pergunte sobre drift, valores ausentes, vazamento de alvo ou diagnóstico temporal."
 TOPICS = {
@@ -28,15 +38,21 @@ LEVEL_LABELS = {
 }
 
 
-def normalize(text: str) -> str:
-    value = unicodedata.normalize("NFKD", text.casefold())
-    return "".join(char for char in value if not unicodedata.combining(char))
-
-
 def topic_for(question: str) -> str | None:
-    normalized = normalize(question)
+    scope = parse_scope(question)
+    normalized = scope.text
     if re.search(r"\b(causa|causou|causaram|causal|causalidade)\b", normalized):
         return "causal"
+    if re.search(r"\b(previs[aã]o|forecast|prever)\b", normalized):
+        return "unsupported"
+    if scope.metrics & {
+        "psi",
+        "js_divergence",
+        "constant_change_rate",
+        "ks_statistic",
+        "adjusted_pvalue",
+    }:
+        return "drift"
     return next(
         (topic for topic, terms in TOPICS.items() if any(term in normalized for term in terms)),
         None,
@@ -66,81 +82,190 @@ def _reply(
     return {"topic": topic, "status": status, "answer": answer, "evidence": evidence or []}
 
 
-def _scope(question: str, names: list[str]) -> set[str] | None:
-    # Quoted names are explicit, including names that could not be found.
-    quoted = [normalize(name.strip()) for name in re.findall(r'[`"“]([^`"”]+)[`"”]', question)]
-    if quoted:
-        return set(quoted)
-    plain = normalize(question)
-    for_index = {
-        normalize(name)
-        for name in names
-        if name and re.search(rf"(?<!\w){re.escape(normalize(name))}(?!\w)", plain)
-    }
-    return for_index or None
+def _scope(question: str, names: list[str]) -> frozenset[str] | None:
+    return parse_scope(question, names).columns or None
 
 
 def _drift(question: str, results: dict[str, Any]) -> dict[str, Any]:
-    profile = _section(results, "train_test_profile")
-    rows = profile.get("features", [])
-    scope = _scope(question, [str(row["column"]) for row in rows])
-    indexed = [
-        (idx, row)
-        for idx, row in enumerate(rows)
-        if scope is None or normalize(str(row["column"])) in scope
+    base_scope = parse_scope(question)
+    if len(base_scope.windows) > 1:
+        return _reply("drift", "insufficient_evidence", "Consulte uma janela nomeada por pergunta.")
+
+    if base_scope.metrics & {"ks_statistic", "adjusted_pvalue"}:
+        return _statistical_drift(question, results)
+
+    records = list(profile_rows(results, base_scope.windows))
+    scope = parse_scope(question, [str(row["column"]) for _, row, _, _ in records])
+    selected = [
+        (path, row, summary, window)
+        for path, row, summary, window in records
+        if (not scope.columns or identifier(str(row["column"])) in scope.columns)
+        and (not scope.metrics or row.get("metric") in scope.metrics)
     ]
-    if not indexed:
+    if not selected:
+        action = (
+            "Execute monitor_windows() para a janela nomeada."
+            if scope.windows
+            else ("Execute profile_train_test() com a referência e a comparação.")
+        )
         return _reply(
             "drift",
             "insufficient_evidence",
-            "Não encontrei um perfil comparativo para o escopo pedido. "
-            "Execute profile_train_test() com a referência e a comparação.",
+            f"Não encontrei um perfil comparativo para a coluna, métrica e janela pedidas. {action}",
         )
-    # Compare severity first; raw scores are only comparable within the same metric.
-    indexed.sort(
-        key=lambda pair: (
-            DRIFT_SEVERITY.get(pair[1].get("drift_level"), 4),
-            str(pair[1].get("metric")),
-            -(_number(pair[1].get("drift_score")) or 0),
-            str(pair[1]["column"]),
+
+    # Scores of unlike metrics are not directly comparable.
+    selected.sort(
+        key=lambda item: (
+            profile_is_small(item[1], item[2]),
+            DRIFT_SEVERITY.get(item[1].get("drift_level"), 4),
+            str(item[1].get("metric")),
+            -(_number(item[1].get("drift_score")) or 0),
+            str(item[1]["column"]),
         )
     )
     evidence, lines = [], []
-    for idx, row in indexed[:5]:
+    comparable = False
+    for path, row, summary, window in selected[:5]:
         column = _text(row["column"])
         metric = _text(row.get("metric", "drift_score"))
         score = _number(row.get("drift_score"))
         level = _text(row.get("drift_level", "not_comparable"))
         reason = _text(row.get("drift_reason") or "")
+        is_small = profile_is_small(row, summary)
+        source = (
+            pointer(*path, "drift_score")
+            if window is not None
+            else f"train_test_profile.features[{path[-1]}]"
+        )
         evidence.append(
             {
-                "source": f"train_test_profile.features[{idx}]",
+                "source": source,
                 "column": column,
                 "metric": metric,
                 "value": score,
-                "level": level,
-                "reason": reason or None,
+                "level": "not_comparable" if is_small else level,
+                "reason": reason or ("small_sample" if is_small else None),
+                "window": window,
+                "small_sample": is_small,
             }
         )
+        subject = f"{column} ({window})" if window is not None else column
         label = DRIFT_LABELS.get(metric, metric)
         if score is None:
-            lines.append(f"{column}: {label} não comparável" + (f" ({reason})." if reason else "."))
+            lines.append(
+                f"{subject}: {label} não comparável" + (f" ({reason})." if reason else ".")
+            )
+        elif is_small:
+            if metric == "constant_change_rate":
+                lines.append(
+                    f"{subject}: {label} {score:.1%} nos dados observados; amostra insuficiente."
+                )
+            else:
+                lines.append(f"{subject}: amostra insuficiente para sustentar o {label}.")
         else:
+            comparable = True
             value = f"{score:.1%}" if metric == "constant_change_rate" else f"{score:.4g}"
-            lines.append(f"{column}: {label} {value}, nível {LEVEL_LABELS.get(level, level)}.")
-    status = (
-        "answered" if any(row["value"] is not None for row in evidence) else "insufficient_evidence"
+            lines.append(f"{subject}: {label} {value}, nível {LEVEL_LABELS.get(level, level)}.")
+    if any(item["small_sample"] for item in evidence):
+        lines.append(
+            f"Para interpretar o alerta, reavalie com pelo menos {MIN_DRIFT_SAMPLE} observações por lado."
+        )
+    return _reply(
+        "drift", "answered" if comparable else "insufficient_evidence", "\n".join(lines), evidence
     )
-    return _reply("drift", status, "\n".join(lines), evidence)
+
+
+def _statistical_drift(question: str, results: dict[str, Any]) -> dict[str, Any]:
+    rows = _section(results, "statistical_drift_tests").get("features", ())
+    scope = parse_scope(question, [str(row["column"]) for row in rows])
+    if scope.windows:
+        return _reply(
+            "drift",
+            "insufficient_evidence",
+            "Os testes de distribuição disponíveis não estão vinculados à janela pedida.",
+        )
+    evidence, lines = [], []
+    insufficient = False
+    for idx, row in enumerate(rows):
+        column = str(row["column"])
+        if scope.columns and identifier(column) not in scope.columns:
+            continue
+        if "ks_statistic" in scope.metrics and row.get("effect_name") != "ks_statistic":
+            continue
+        if small_sample(row.get("n_train"), row.get("n_test")):
+            insufficient = True
+            continue
+        for field, metric in (
+            ("effect_size", "ks_statistic"),
+            ("adjusted_pvalue", "adjusted_pvalue"),
+        ):
+            value = _number(row.get(field))
+            if metric not in scope.metrics or value is None:
+                continue
+            evidence.append(
+                {
+                    "source": pointer("statistical_drift_tests", "features", idx, field),
+                    "column": _text(column),
+                    "metric": metric,
+                    "value": value,
+                    "window": None,
+                }
+            )
+            lines.append(f"{_text(column)}: {metric} {value:.4g}.")
+    if not evidence:
+        message = (
+            "A amostra é insuficiente para o teste pedido."
+            if insufficient
+            else (
+                "Não encontrei o teste pedido para essa coluna. Execute run_distribution_tests()."
+            )
+        )
+        return _reply("drift", "insufficient_evidence", message)
+    return _reply("drift", "answered", "\n".join(lines[:5]), evidence[:5])
 
 
 def _missing(question: str, results: dict[str, Any]) -> dict[str, Any]:
+    window_scope = parse_scope(question).windows
+    if window_scope:
+        if len(window_scope) > 1:
+            return _reply(
+                "missing", "insufficient_evidence", "Consulte uma janela nomeada por pergunta."
+            )
+        records = list(profile_rows(results, window_scope))
+        scope = parse_scope(question, [str(row["column"]) for _, row, _, _ in records])
+        evidence = []
+        for path, row, _, window in records:
+            column = str(row["column"])
+            rate = _number(row.get("test_missing_rate"))
+            if rate is None or (scope.columns and identifier(column) not in scope.columns):
+                continue
+            evidence.append(
+                {
+                    "source": pointer(*path, "test_missing_rate"),
+                    "column": _text(column),
+                    "metric": "missing_rate",
+                    "value": rate,
+                    "window": window,
+                }
+            )
+        evidence.sort(key=lambda item: (-item["value"], item["column"]))
+        if not evidence:
+            return _reply(
+                "missing", "insufficient_evidence", "Não há taxa de ausência na janela pedida."
+            )
+        lines = [
+            f"{item['column']} ({item['window']}): {item['value']:.1%} de valores ausentes."
+            for item in evidence[:5]
+        ]
+        return _reply("missing", "answered", "\n".join(lines), evidence[:5])
+
     rates = _section(_section(results, "quality_diagnostics"), "missing_by_column")
     scope = _scope(question, list(rates))
     ranked = [
         (name, _number(value))
         for name, value in rates.items()
-        if scope is None or normalize(name) in scope
+        if scope is None or identifier(name) in scope
     ]
     ranked = sorted(
         ((name, value) for name, value in ranked if value is not None),
@@ -174,7 +299,7 @@ def _leakage(question: str, results: dict[str, Any]) -> dict[str, Any]:
     indexed = [
         (idx, row)
         for idx, row in enumerate(rows)
-        if scope is None or normalize(str(row["column"])) in scope
+        if scope is None or identifier(str(row["column"])) in scope
     ]
     indexed.sort(key=lambda pair: (pair[1].get("severity") != "high", str(pair[1]["column"])))
     if not indexed:
@@ -232,7 +357,7 @@ def _temporal(question: str, results: dict[str, Any]) -> dict[str, Any]:
         evidence = []
         for idx, row in enumerate(signals):
             name = str(row["value_column"])
-            if scope is not None and normalize(name) not in scope:
+            if scope is not None and identifier(name) not in scope:
                 continue
             value = _number(
                 row.get(metric) if seasonal else row.get("stationarity", {}).get("pvalue")
@@ -274,7 +399,7 @@ def _temporal(question: str, results: dict[str, Any]) -> dict[str, Any]:
             "value": len(row.get("gaps", [])),
         }
         for idx, row in enumerate(axes)
-        if scope is None or normalize(str(row["column"])) in scope
+        if scope is None or identifier(str(row["column"])) in scope
     ][:5]
     if not evidence:
         return _reply(
@@ -295,6 +420,12 @@ def explain(question: str, results: dict[str, Any]) -> dict[str, Any]:
         return _drift(question, results)
     if topic == "missing":
         return _missing(question, results)
+    if parse_scope(question).windows and topic in ("temporal", "leakage", None):
+        return _reply(
+            topic or "unknown",
+            "insufficient_evidence",
+            "Não há evidência desse diagnóstico vinculada à janela pedida.",
+        )
     if topic == "leakage":
         return _leakage(question, results)
     if topic == "temporal":

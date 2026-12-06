@@ -17,6 +17,7 @@ from smarteda.insights.grounding import (
     evidence_catalog,
     grounded_report,
 )
+from smarteda.insights.relevance import profile_is_small, profile_rows, small_sample
 
 
 class InsightAgentError(RuntimeError):
@@ -49,9 +50,24 @@ class InsightAgent:
 
     def summarize(self, results: dict[str, Any]) -> dict[str, Any]:
         if self.provider == "rules":
-            summary = self._rule_summary(self.context_builder.build(results))
+            context = self.context_builder.build(results)
+            profiles = list(profile_rows(results, frozenset()))
+            profile_summary = context.get("train_test_profile", {}).get("summary")
+            if profiles and profile_summary is not None:
+                profile_summary["high_drift_features"] = sum(
+                    row.get("drift_level") == "high" and not profile_is_small(row, counts)
+                    for _, row, counts, _ in profiles
+                )
+            summary = self._rule_summary(context)
             drift = self.explain("Qual foi o drift?", results)
-            if drift["evidence"] and drift["evidence"][0].get("level") == "high":
+            if drift["evidence"] and (
+                drift["evidence"][0].get("level") == "high"
+                or (
+                    drift["evidence"][0].get("metric") == "constant_change_rate"
+                    and drift["evidence"][0].get("small_sample")
+                    and (drift["evidence"][0].get("value") or 0) >= 0.25
+                )
+            ):
                 summary["findings"].insert(0, drift["answer"].splitlines()[0])
                 summary["findings"] = summary["findings"][:8]
                 summary["executive_summary"] = " ".join(summary["findings"][:3])
@@ -121,7 +137,7 @@ class InsightAgent:
             recommendations.append("Remover variáveis constantes do pipeline de features.")
         dsummary = drift.get("summary", {})
         high_drift = int(dsummary.get("high_drift_features", 0) or 0)
-        if high_drift:
+        if high_drift and not small_sample(dsummary.get("train_rows"), dsummary.get("test_rows")):
             findings.append(f"Há {high_drift} variáveis com drift alto entre treino e teste.")
             recommendations.append("Priorizar variáveis com maior efeito e impacto no modelo.")
         significant = int(tests.get("summary", {}).get("significant_after_correction", 0) or 0)
@@ -218,6 +234,10 @@ class InsightAgent:
             report = grounded_report(response, catalog)
         except InvalidGrounding as exc:
             raise InsightAgentError(str(exc)) from exc
+        if not catalog and question:
+            local = self.explain(question, results)
+            if local["status"] == "insufficient_evidence":
+                report["executive_summary"] += " " + local["answer"]
         report.update({
             "provider": "groq",
             "model": self.model,
