@@ -151,8 +151,8 @@ class InteractiveHTMLReport:
         for column in categorical:
             counts = (
                 df[column]
+                .astype("string")
                 .fillna("__MISSING__")
-                .astype(str)
                 .value_counts()
                 .head(15)
                 .rename_axis("category")
