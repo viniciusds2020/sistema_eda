@@ -21,10 +21,14 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install package and development dependencies
-        run: pip install -e ".[dev,all]"
+        run: python -m pip install ".[dev,all]"
+      - name: Smoke test installed package
+        working-directory: ${{ runner.temp }}
+        run: python -c "from smarteda import Config, SmartEDA"
       - name: Lint
         run: >-
           ruff check
+          smarteda/core/__init__.py
           smarteda/core/adapters.py
           smarteda/analysis/quality.py
           smarteda/analysis/drift.py
@@ -33,5 +37,10 @@ jobs:
           smarteda/analysis/monitoring.py
           smarteda/report/html.py
           tests
+          examples
       - name: Test
         run: pytest --cov=smarteda --cov-report=term-missing
+      - name: Generate demo report without credentials
+        run: |
+          python examples/demo_html.py --output "${{ runner.temp }}/smarteda-demo.html"
+          test -s "${{ runner.temp }}/smarteda-demo.html"

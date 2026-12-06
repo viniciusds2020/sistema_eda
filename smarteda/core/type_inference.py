@@ -103,18 +103,10 @@ class TypeInference:
 
         # Numérico
         if pd.api.types.is_numeric_dtype(series):
-            # Verificar se é ID
-            unique_ratio = unique_count / n_rows if n_rows > 0 else 0
-            if unique_ratio >= self.id_unique_ratio:
-                return DataType.ID, None
-
-            # Discreto vs Contínuo
+            # Identifier suspicion is a quality warning, not a numeric type.
             if pd.api.types.is_integer_dtype(series):
-                if unique_count <= self.categorical_threshold:
-                    return DataType.NUMERIC_DISCRETE, "int64"
                 return DataType.NUMERIC_DISCRETE, "int64"
-            else:
-                return DataType.NUMERIC_CONTINUOUS, "float64"
+            return DataType.NUMERIC_CONTINUOUS, "float64"
 
         # String/Object
         if series.dtype == object:
