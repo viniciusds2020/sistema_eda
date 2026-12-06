@@ -321,6 +321,13 @@ class InteractiveHTMLReport:
         recommendations = "".join(
             f"<li>{escape(str(item))}</li>" for item in result.get("recommendations", [])
         )
+        hypotheses = "".join(
+            f"<li>{escape(str(item))}</li>" for item in result.get("hypotheses", [])
+        )
+        hypothesis_html = (
+            f"<article><h3>Hipóteses a validar</h3><ol>{hypotheses}</ol></article>"
+            if hypotheses else ""
+        )
         provider = escape(str(result.get("provider", "rules")))
         model = escape(str(result.get("model") or "deterministic"))
         privacy = escape(str(result.get("privacy", "")))
@@ -330,7 +337,7 @@ class InteractiveHTMLReport:
             f"<span class='badge'>{provider} · {model}</span></div>"
             f"<p class='agent-summary'>{escape(str(result.get('executive_summary', '')))}</p>"
             "<div class='agent-grid'><article><h3>Achados</h3>"
-            f"<ol>{findings}</ol></article><article><h3>Recomendações</h3>"
+            f"<ol>{findings}</ol></article>{hypothesis_html}<article><h3>Recomendações</h3>"
             f"<ol>{recommendations}</ol></article></div>"
             f"<p class='privacy'>🔒 {privacy}</p></section>"
         )

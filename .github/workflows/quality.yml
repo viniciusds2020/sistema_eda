@@ -40,6 +40,10 @@ jobs:
           smarteda/analysis/conditioned.py
           smarteda/analysis/monitoring.py
           smarteda/report/html.py
+          smarteda/insights/action_plan.py
+          smarteda/insights/evidence.py
+          smarteda/insights/grounding.py
+          smarteda/insights/relevance.py
           tests
           examples
       - name: Test

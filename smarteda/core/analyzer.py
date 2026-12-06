@@ -23,6 +23,7 @@ from smarteda.report.generator import ReportGenerator
 
 from smarteda.core.config import Config
 from smarteda.insights import InsightAgent, InsightContextBuilder
+from smarteda.insights.action_plan import build_action_plan
 from smarteda.report.html import InteractiveHTMLReport
 
 
@@ -400,6 +401,20 @@ class SmartEDA:
             model=model,
             api_key=api_key,
         ).ask(question, self.results)
+
+    def explain(self, question: str) -> Dict[str, Any]:
+        """Explain a supported question with local evidence and no external call."""
+        if not self._analyzed:
+            self.analyze()
+        return InsightAgent().explain(question, self.results)
+
+    def action_plan(self, *, limit: int = 3, min_rows: int = 30) -> Dict[str, Any]:
+        """Prioritize local investigations using available aggregate evidence."""
+        if not self._analyzed:
+            self.analyze()
+        return build_action_plan(
+            self.results, limit=limit, min_rows=min_rows, target=self.target
+        )
 
     def generate_html_report(
         self,
