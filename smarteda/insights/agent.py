@@ -9,6 +9,8 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from smarteda.insights.context import InsightContextBuilder
+from smarteda.insights.evidence import explain as explain_evidence
+from smarteda.insights.evidence import topic_for
 
 
 class InsightAgentError(RuntimeError):
@@ -41,9 +43,14 @@ class InsightAgent:
 
     def summarize(self, results: dict[str, Any]) -> dict[str, Any]:
         context = self.context_builder.build(results)
-        deterministic = self._rule_summary(context)
         if self.provider == "rules":
-            return deterministic
+            summary = self._rule_summary(context)
+            drift = self.explain("Qual foi o drift?", results)
+            if drift["evidence"] and drift["evidence"][0].get("level") == "high":
+                summary["findings"].insert(0, drift["answer"].splitlines()[0])
+                summary["findings"] = summary["findings"][:8]
+                summary["executive_summary"] = " ".join(summary["findings"][:3])
+            return summary
         prompt = (
             "Gere JSON válido com as chaves executive_summary, findings e recommendations. "
             "Use somente as evidências fornecidas, cite métricas, não invente causalidade e "
@@ -56,10 +63,16 @@ class InsightAgent:
         question = " ".join(question.split())[:500]
         if not question:
             raise ValueError("question must not be empty.")
-        context = self.context_builder.build(results)
         if self.provider == "rules":
-            summary = self._rule_summary(context)
-            return self._rule_answer(question, summary)
+            if topic_for(question) is not None:
+                return self.explain(question, results)["answer"]
+            normalized = question.casefold()
+            if any(term in normalized for term in (
+                "recom", "fazer", "ação", "acao", "resumo", "executivo", "geral",
+            )):
+                return self._rule_answer(question, self.summarize(results))
+            return self.explain(question, results)["answer"]
+        context = self.context_builder.build(results)
         prompt = (
             "Responda em português usando exclusivamente o contexto estatístico. "
             "Diferencie evidência, hipótese e recomendação. Se não houver evidência, diga isso. "
@@ -67,6 +80,13 @@ class InsightAgent:
             + json.dumps(context, ensure_ascii=False, separators=(",", ":"))
         )
         return self._groq_text(prompt)
+
+    def explain(self, question: str, results: dict[str, Any]) -> dict[str, Any]:
+        """Return local evidence, status and an answer without contacting a model."""
+        question = " ".join(question.split())[:500]
+        if not question:
+            raise ValueError("question must not be empty.")
+        return explain_evidence(question, results)
 
     def _rule_summary(self, context: dict[str, Any]) -> dict[str, Any]:
         overview = context.get("overview", {})
@@ -138,7 +158,10 @@ class InsightAgent:
             str(row.get("action", "")) for row in temporal_actions[:3] if row.get("action")
         )
         if not findings:
-            findings.append("Nenhum alerta crítico foi encontrado nos resultados disponíveis.")
+            findings.append(
+                "Nenhum alerta crítico foi encontrado nos resultados disponíveis."
+                if overview else "Não há estatísticas suficientes para avaliar alertas."
+            )
             recommendations.append(
                 "Manter monitoramento e validar os achados com conhecimento de domínio."
             )
@@ -168,6 +191,17 @@ class InsightAgent:
             parsed = json.loads(text)
         except json.JSONDecodeError as exc:
             raise InsightAgentError("Groq returned invalid JSON.") from exc
+        if (
+            not isinstance(parsed, dict)
+            or not isinstance(parsed.get("executive_summary"), str)
+            or any(
+                not isinstance(parsed.get(key), list)
+                or len(parsed[key]) > 5
+                or any(not isinstance(item, str) for item in parsed[key])
+                for key in ("findings", "recommendations")
+            )
+        ):
+            raise InsightAgentError("Groq returned an invalid summary structure.")
         parsed["provider"] = "groq"
         parsed["model"] = self.model
         parsed["privacy"] = "Somente estatísticas agregadas; nenhuma linha do dataset foi enviada."

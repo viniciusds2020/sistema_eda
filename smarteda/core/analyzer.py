@@ -401,6 +401,12 @@ class SmartEDA:
             api_key=api_key,
         ).ask(question, self.results)
 
+    def explain(self, question: str) -> Dict[str, Any]:
+        """Explain a supported question with local evidence and no external call."""
+        if not self._analyzed:
+            self.analyze()
+        return InsightAgent().explain(question, self.results)
+
     def generate_html_report(
         self,
         output_path: str = "eda_report.html",

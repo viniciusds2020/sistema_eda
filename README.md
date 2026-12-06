@@ -245,6 +245,26 @@ eda.generate_html_report(
 )
 ```
 
+### Perguntas com evidência rastreável
+
+O modo local direciona perguntas sobre drift, valores ausentes, alertas de
+vazamento e diagnóstico temporal às métricas correspondentes. Ele não tenta
+responder sobre causas ou previsões que a análise não mediu.
+
+```python
+eda.profile_train_test(test_df)
+print(eda.ask("Qual o drift de `valor_pedido`?"))
+resposta = eda.explain("Qual coluna tem mais dados ausentes?")
+print(resposta["status"], resposta["evidence"])
+```
+
+`explain()` não usa rede nem chave. Retorna `topic`, `status`, `answer` e
+`evidence`. Cada evidência aponta para a seção de `eda.results` usada no
+cálculo, além da métrica e do valor observado. Use crases ou aspas duplas para
+pedir uma coluna específica. Uma comparação indisponível é marcada como
+`insufficient_evidence`, não como “sem mudança”. O modo Groq segue opcional;
+a validação de formato não verifica a veracidade de uma interpretação gerada.
+
 ### Groq com modelo Llama configurável
 
 ```bash
