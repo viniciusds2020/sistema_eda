@@ -8,7 +8,6 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-
 _ID_NAME = re.compile(r"(^id$|^id_|_id$|uuid|guid|identifier|codigo$|^codigo_)", re.I)
 _LEAKAGE_NAME = re.compile(
     r"(target|label|outcome|resultado|prediction|predicted|proba|probability|score_final)",

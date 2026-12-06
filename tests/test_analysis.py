@@ -23,7 +23,9 @@ def test_analysis_returns_overview_and_statistical_sections():
 
     assert results["overview"]["n_rows"] == 6
     assert results["overview"]["n_cols"] == 4
-    assert "numeric_stats" in results
+    assert {"idade", "renda"} <= results["numeric_stats"].keys()
+    possible_ids = {warning["column"] for warning in results["quality_diagnostics"]["possible_ids"]}
+    assert {"idade", "renda"} <= possible_ids
     assert "correlations" in results
     assert "target_analysis" in results
     assert "importance" in results

@@ -9,7 +9,6 @@ import pandas as pd
 
 from smarteda.core.adapters import to_pandas
 
-
 _EPS = 1e-6
 
 

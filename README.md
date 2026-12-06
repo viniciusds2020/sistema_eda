@@ -116,6 +116,18 @@ eda.generate_html_report("reports/eda.html")
 
 O `analyze()` executa o profiling principal e adiciona automaticamente diagnósticos de qualidade, pré-processamento e séries temporais quando houver colunas compatíveis.
 
+### Demo HTML sem credenciais
+
+Com o pacote instalado:
+
+```bash
+python examples/demo_html.py --output reports/smarteda-demo.html
+```
+
+Abra o HTML gerado no navegador. A demo usa dados sintéticos, compara duas
+distribuições e gera recomendações com regras locais, sem chamar um LLM.
+Alertas de possíveis IDs não excluem colunas numéricas do perfil exploratório.
+
 ## Workflow de monitoramento
 
 ```python

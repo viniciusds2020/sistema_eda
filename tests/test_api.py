@@ -11,3 +11,10 @@ def test_config_allows_custom_sampling():
 
     assert config.sample_size == 100
     assert config.correlation_threshold == 0.3
+
+
+
+def test_core_keeps_public_smarteda_alias():
+    from smarteda.core import SmartEDA as CoreSmartEDA
+
+    assert CoreSmartEDA is SmartEDA
