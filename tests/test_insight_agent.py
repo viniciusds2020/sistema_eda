@@ -34,23 +34,42 @@ def test_context_rejects_raw_dataframe_and_sanitizes_text():
     assert "<" not in context["dataset_name"]
 
 
-def test_groq_uses_compact_context_and_parses_json():
+def test_groq_builds_findings_from_original_values_and_separates_hypotheses():
     captured = {}
+    results = sample_results()
+    results["raw_data"] = pd.DataFrame({"secret_row_value": ["do-not-send"]})
 
     def transport(url, headers, data, timeout):
         captured.update(json.loads(data))
+        catalog = json.loads(captured["messages"][1]["content"])["catalog"]
+        cited_id = next(
+            key for key, item in catalog.items() if item["source"] == "/overview/n_rows"
+        )
         content = json.dumps(
-            {"executive_summary": "Resumo", "findings": ["Achado"], "recommendations": ["Ação"]}
+            {
+                "status": "answered",
+                "findings": [cited_id],
+                "hypotheses": [
+                    {"text": "Verificar estabilidade da coleta.", "evidence_ids": [cited_id]}
+                ],
+                "recommendations": [],
+            }
         )
         return {"choices": [{"message": {"content": content}}]}
 
-    result = InsightAgent(provider="groq", api_key="test", transport=transport).summarize(
-        sample_results()
-    )
+    agent = InsightAgent(provider="groq", api_key="test", transport=transport)
+    result = agent.summarize(results)
     prompt = captured["messages"][1]["content"]
+    system_prompt = captured["messages"][0]["content"]
     assert "Credit" in prompt
-    assert "provider" not in prompt
+    assert "do-not-send" not in prompt
+    assert "Associação não prova causa" in system_prompt
     assert result["provider"] == "groq"
+    assert result["evidence"][0]["source"] == "/overview/n_rows"
+    assert result["evidence"][0]["value"] == results["overview"]["n_rows"]
+    assert "n_rows = 1000" in result["findings"][0]
+    assert "Verificar estabilidade" in result["hypotheses"][0]
+    assert "Hipóteses a validar:" in agent.ask("Dê um panorama.", results)
 
 
 def test_groq_requires_api_key(monkeypatch):
@@ -182,5 +201,46 @@ def test_groq_rejects_invalid_summary_shapes(content):
         return {"choices": [{"message": {"content": content}}]}
 
     agent = InsightAgent(provider="groq", api_key="test", transport=transport)
-    with pytest.raises(InsightAgentError, match="invalid summary structure"):
+    with pytest.raises(InsightAgentError, match="invalid report structure"):
         agent.summarize(sample_results())
+
+
+@pytest.mark.parametrize(
+    "findings, recommendations",
+    [(["E999"], []), (["E1"], [{"text": "Conferir fonte", "evidence_ids": ["E999"]}])],
+)
+def test_groq_rejects_invented_ids(findings, recommendations):
+    def transport(url, headers, data, timeout):
+        content = json.dumps(
+            {
+                "status": "answered",
+                "findings": findings,
+                "hypotheses": [],
+                "recommendations": recommendations,
+            }
+        )
+        return {"choices": [{"message": {"content": content}}]}
+
+    agent = InsightAgent(provider="groq", api_key="test", transport=transport)
+    with pytest.raises(InsightAgentError, match="evidence"):
+        agent.ask("Qual o diagnóstico?", sample_results())
+
+
+def test_groq_abstains_on_missing_evidence_without_calling_provider():
+    def transport(*args):
+        pytest.fail("No external call is needed for an empty catalog")
+
+    agent = InsightAgent(provider="groq", api_key="test", transport=transport)
+    report = agent.summarize({})
+    assert report["status"] == "insufficient_evidence"
+    assert report["evidence"] == []
+
+
+def test_groq_catalog_does_not_round_values_and_escapes_pointer_keys():
+    from smarteda.insights.grounding import evidence_catalog
+
+    value = 0.00000017
+    results = {"quality_diagnostics": {"missing_by_column": {"valor/a~b": value}}}
+    catalog = evidence_catalog(results, "Qual a ausência de valor/a~b?", limit=1)
+    assert catalog["E1"]["value"] == value
+    assert catalog["E1"]["source"] == "/quality_diagnostics/missing_by_column/valor~1a~0b"

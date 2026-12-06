@@ -11,6 +11,12 @@ from urllib.request import Request, urlopen
 from smarteda.insights.context import InsightContextBuilder
 from smarteda.insights.evidence import explain as explain_evidence
 from smarteda.insights.evidence import topic_for
+from smarteda.insights.grounding import (
+    GROQ_SYSTEM_PROMPT,
+    InvalidGrounding,
+    evidence_catalog,
+    grounded_report,
+)
 
 
 class InsightAgentError(RuntimeError):
@@ -42,22 +48,15 @@ class InsightAgent:
         self.transport = transport or self._http_transport
 
     def summarize(self, results: dict[str, Any]) -> dict[str, Any]:
-        context = self.context_builder.build(results)
         if self.provider == "rules":
-            summary = self._rule_summary(context)
+            summary = self._rule_summary(self.context_builder.build(results))
             drift = self.explain("Qual foi o drift?", results)
             if drift["evidence"] and drift["evidence"][0].get("level") == "high":
                 summary["findings"].insert(0, drift["answer"].splitlines()[0])
                 summary["findings"] = summary["findings"][:8]
                 summary["executive_summary"] = " ".join(summary["findings"][:3])
             return summary
-        prompt = (
-            "Gere JSON válido com as chaves executive_summary, findings e recommendations. "
-            "Use somente as evidências fornecidas, cite métricas, não invente causalidade e "
-            "mantenha cada lista com no máximo 5 itens.\nCONTEXT="
-            + json.dumps(context, ensure_ascii=False, separators=(",", ":"))
-        )
-        return self._groq_json(prompt)
+        return self._groq_report(results)
 
     def ask(self, question: str, results: dict[str, Any]) -> str:
         question = " ".join(question.split())[:500]
@@ -72,14 +71,17 @@ class InsightAgent:
             )):
                 return self._rule_answer(question, self.summarize(results))
             return self.explain(question, results)["answer"]
-        context = self.context_builder.build(results)
-        prompt = (
-            "Responda em português usando exclusivamente o contexto estatístico. "
-            "Diferencie evidência, hipótese e recomendação. Se não houver evidência, diga isso. "
-            f"Pergunta: {question}\nCONTEXT="
-            + json.dumps(context, ensure_ascii=False, separators=(",", ":"))
+        report = self._groq_report(results, question)
+        if report["status"] == "insufficient_evidence":
+            return report["executive_summary"]
+        groups = (
+            ("Achados", "findings"),
+            ("Hipóteses a validar", "hypotheses"),
+            ("Recomendações", "recommendations"),
         )
-        return self._groq_text(prompt)
+        return "\n\n".join(
+            title + ":\n" + "\n".join(report[key]) for title, key in groups if report[key]
+        )
 
     def explain(self, question: str, results: dict[str, Any]) -> dict[str, Any]:
         """Return local evidence, status and an answer without contacting a model."""
@@ -185,27 +187,43 @@ class InsightAgent:
             values = summary["findings"]
         return " ".join(f"{index + 1}. {item}" for index, item in enumerate(values))
 
-    def _groq_json(self, prompt: str) -> dict[str, Any]:
-        text = self._groq_text(prompt, response_format={"type": "json_object"})
-        try:
-            parsed = json.loads(text)
-        except json.JSONDecodeError as exc:
-            raise InsightAgentError("Groq returned invalid JSON.") from exc
-        if (
-            not isinstance(parsed, dict)
-            or not isinstance(parsed.get("executive_summary"), str)
-            or any(
-                not isinstance(parsed.get(key), list)
-                or len(parsed[key]) > 5
-                or any(not isinstance(item, str) for item in parsed[key])
-                for key in ("findings", "recommendations")
+    def _groq_report(
+        self, results: dict[str, Any], question: Optional[str] = None
+    ) -> dict[str, Any]:
+        catalog = evidence_catalog(results, question, self.context_builder.max_items)
+        if catalog:
+            # Only typed aggregates and bounded labels cross the provider boundary.
+            dataset = results.get("dataset_name")
+            prompt = json.dumps(
+                {
+                    "question": question or "Resuma os diagnósticos estatísticos disponíveis.",
+                    "dataset_name": " ".join(dataset.split())[:120] if isinstance(dataset, str) else None,
+                    "catalog": catalog,
+                },
+                ensure_ascii=False,
+                allow_nan=False,
+                separators=(",", ":"),
             )
-        ):
-            raise InsightAgentError("Groq returned an invalid summary structure.")
-        parsed["provider"] = "groq"
-        parsed["model"] = self.model
-        parsed["privacy"] = "Somente estatísticas agregadas; nenhuma linha do dataset foi enviada."
-        return parsed
+            text = self._groq_text(prompt, response_format={"type": "json_object"})
+            try:
+                response = json.loads(text)
+            except json.JSONDecodeError as exc:
+                raise InsightAgentError("Groq returned invalid JSON.") from exc
+        else:
+            response = {
+                "status": "insufficient_evidence", "findings": [], "hypotheses": [],
+                "recommendations": [],
+            }
+        try:
+            report = grounded_report(response, catalog)
+        except InvalidGrounding as exc:
+            raise InsightAgentError(str(exc)) from exc
+        report.update({
+            "provider": "groq",
+            "model": self.model,
+            "privacy": "Somente estatísticas agregadas; nenhuma linha do dataset foi enviada.",
+        })
+        return report
 
     def _groq_text(self, prompt: str, response_format: Optional[dict[str, str]] = None) -> str:
         if not self.api_key:
@@ -215,7 +233,7 @@ class InsightAgent:
             "temperature": 0,
             "max_tokens": 800,
             "messages": [
-                {"role": "system", "content": "Você é um analista estatístico cuidadoso."},
+                {"role": "system", "content": GROQ_SYSTEM_PROMPT},
                 {"role": "user", "content": prompt},
             ],
         }

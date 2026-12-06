@@ -263,7 +263,7 @@ print(resposta["status"], resposta["evidence"])
 cálculo, além da métrica e do valor observado. Use crases ou aspas duplas para
 pedir uma coluna específica. Uma comparação indisponível é marcada como
 `insufficient_evidence`, não como “sem mudança”. O modo Groq segue opcional;
-a validação de formato não verifica a veracidade de uma interpretação gerada.
+as hipóteses e recomendações continuam sendo sugestões, não conclusões validadas.
 
 ### Groq com modelo Llama configurável
 
@@ -289,16 +289,22 @@ eda.generate_html_report(
 )
 ```
 
+O modo Groq usa um *system prompt* para separar achados, hipóteses e
+recomendações. O modelo recebe um catálogo limitado de métricas agregadas e só
+pode selecionar IDs desse catálogo. O Python monta os achados com os valores
+originais e seus caminhos em `eda.results` (por exemplo, `/overview/n_rows`).
+Se o modelo citar um ID inexistente ou devolver um formato inválido, o agente
+rejeita a resposta. Um ID válido comprova que a estatística existe, não que a
+hipótese sugerida pelo modelo esteja correta ou seja causal.
+
 ### Privacidade e economia de tokens
 
-Antes da chamada externa, o SmartEDA:
-
-- seleciona apenas seções estatísticas permitidas;
-- rejeita DataFrames brutos;
-- limita quantidade de itens e tamanho dos textos;
-- remove marcação potencialmente maliciosa;
-- envia contexto JSON compacto;
-- mantém a chave Groq somente no ambiente Python.
+Antes da chamada externa, o SmartEDA seleciona métricas numéricas de campos
+permitidos, limita a quantidade de evidências e envia JSON compacto, sem linhas
+do dataset. A pergunta, o nome do dataset e rótulos de colunas podem ser
+enviados ao provedor. Não inclua informações sensíveis nesses textos; use
+`provider="rules"` quando não puder enviar dados agregados para fora.
+A chave fica no ambiente Python e não é gravada no relatório.
 
 A resposta gerada pode ser incorporada ao HTML, mas a credencial nunca é gravada no relatório.
 

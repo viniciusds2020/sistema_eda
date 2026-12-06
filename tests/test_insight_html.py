@@ -90,3 +90,16 @@ def test_html_renders_time_series_diagnostics(tmp_path: Path):
     content = output.read_text(encoding="utf-8")
     assert "Diagnóstico de séries temporais" in content
     assert "rolling_origin" in content
+
+
+
+def test_insight_report_displays_hypotheses_as_separate_escaped_content(tmp_path):
+    output = tmp_path / "hypotheses.html"
+    InteractiveHTMLReport().generate(
+        {"ai_insights": {"hypotheses": ["<em>Hipótese</em>"]}},
+        pd.DataFrame({"value": [1, 2, 3]}),
+        str(output),
+    )
+    html = output.read_text(encoding="utf-8")
+    assert "Hipóteses a validar" in html
+    assert "&lt;em&gt;Hipótese&lt;/em&gt;" in html

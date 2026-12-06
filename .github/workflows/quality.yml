@@ -41,6 +41,7 @@ jobs:
           smarteda/analysis/monitoring.py
           smarteda/report/html.py
           smarteda/insights/evidence.py
+          smarteda/insights/grounding.py
           tests
           examples
       - name: Test
